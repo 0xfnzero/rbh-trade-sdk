@@ -15,6 +15,11 @@ const (
 	ProtocolPoolsTrade
 	ProtocolPAIR
 	ProtocolBagsV2
+	ProtocolLetsCash
+	ProtocolFlapTax
+	ProtocolFlapStocks
+	ProtocolVaro
+	ProtocolVirtuals
 )
 
 func (p Protocol) String() string {
@@ -31,6 +36,16 @@ func (p Protocol) String() string {
 		return "pair"
 	case ProtocolBagsV2:
 		return "bags-v2"
+	case ProtocolLetsCash:
+		return "letscash"
+	case ProtocolFlapTax:
+		return "flap-tax"
+	case ProtocolFlapStocks:
+		return "flap-stocks"
+	case ProtocolVaro:
+		return "varo"
+	case ProtocolVirtuals:
+		return "virtuals"
 	default:
 		return "unknown"
 	}
@@ -43,6 +58,7 @@ const (
 	LifecycleBondingCurveThenV4
 	LifecycleDirectV4
 	LifecycleDirectOrCrowdsaleThenV4
+	LifecycleBondingCurveThenExternal
 )
 
 // Deprecated: use LifecycleDirectOrCrowdsaleThenV4 for Pools.trade.
@@ -64,15 +80,22 @@ type ProtocolCapabilities struct {
 	PredictLaunchAddresses bool
 	QuoteCurveLocally      bool
 	QuoteHookedV4Locally   bool
+	BuildDirectSwap        bool
+	RequiresVerifiedFees   bool
 }
 
 var supportedProtocols = [...]ProtocolInfo{
 	{Protocol: ProtocolPonsV2, Lifecycle: LifecycleBondingCurveThenV4, Capabilities: ProtocolCapabilities{BuildLaunchCall: true, BuildCurveSwap: true, BuildV4Swap: true, PredictLaunchAddresses: true, QuoteCurveLocally: true, QuoteHookedV4Locally: true}},
-	{Protocol: ProtocolLong, Lifecycle: LifecycleDirectV4, Capabilities: ProtocolCapabilities{BuildLaunchCall: true, BuildV4Swap: true}},
+	{Protocol: ProtocolLong, Lifecycle: LifecycleDirectV4, Capabilities: ProtocolCapabilities{BuildLaunchCall: true, BuildV4Swap: true, QuoteHookedV4Locally: true}},
 	{Protocol: ProtocolO1, Lifecycle: LifecycleDirectV4, Capabilities: ProtocolCapabilities{BuildLaunchCall: true, BuildV4Swap: true, QuoteHookedV4Locally: true}},
 	{Protocol: ProtocolPoolsTrade, Lifecycle: LifecycleDirectOrCrowdsaleThenV4, Capabilities: ProtocolCapabilities{BuildLaunchCall: true, BuildV4Swap: true}},
 	{Protocol: ProtocolPAIR, Lifecycle: LifecycleDirectV4, Capabilities: ProtocolCapabilities{BuildLaunchCall: true, BuildV4Swap: true}},
 	{Protocol: ProtocolBagsV2, Lifecycle: LifecycleBondingCurveThenV4, Capabilities: ProtocolCapabilities{BuildLaunchCall: true, BuildCurveSwap: true, BuildV4Swap: true, QuoteHookedV4Locally: true}},
+	{Protocol: ProtocolLetsCash, Lifecycle: LifecycleDirectV4, Capabilities: ProtocolCapabilities{BuildV4Swap: true, BuildDirectSwap: true, RequiresVerifiedFees: true}},
+	{Protocol: ProtocolFlapTax, Lifecycle: LifecycleDirectOrCrowdsaleThenV4, Capabilities: ProtocolCapabilities{BuildDirectSwap: true, RequiresVerifiedFees: true}},
+	{Protocol: ProtocolFlapStocks, Lifecycle: LifecycleDirectOrCrowdsaleThenV4, Capabilities: ProtocolCapabilities{BuildDirectSwap: true, RequiresVerifiedFees: true}},
+	{Protocol: ProtocolVaro, Lifecycle: LifecycleDirectOrCrowdsaleThenV4, Capabilities: ProtocolCapabilities{BuildDirectSwap: true, RequiresVerifiedFees: true}},
+	{Protocol: ProtocolVirtuals, Lifecycle: LifecycleBondingCurveThenExternal, Capabilities: ProtocolCapabilities{BuildDirectSwap: true, RequiresVerifiedFees: true}},
 }
 
 func SupportedProtocols() []ProtocolInfo {
@@ -83,6 +106,9 @@ func SupportedProtocols() []ProtocolInfo {
 
 func ParseProtocol(s string) (Protocol, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "bankr" || s == "long.xyz" {
+		return ProtocolLong, nil
+	}
 	for _, info := range supportedProtocols {
 		if info.Protocol.String() == s {
 			return info.Protocol, nil

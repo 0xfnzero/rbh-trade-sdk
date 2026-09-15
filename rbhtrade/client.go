@@ -53,12 +53,7 @@ func isNilInterface(value any) bool {
 	}
 }
 
-func (c *Client) Addresses() AddressBook {
-	if c == nil {
-		return AddressBook{}
-	}
-	return c.addresses
-}
+func (c *Client) Addresses() AddressBook { return c.addresses }
 
 func NewClientChecked(ctx context.Context, backend DeploymentBackend) (*Client, error) {
 	client, err := NewClient(ctx, backend)
@@ -78,6 +73,7 @@ func NewClientChecked(ctx context.Context, backend DeploymentBackend) (*Client, 
 		{"WETH", client.addresses.WETH},
 		{"USDG", client.addresses.USDG},
 		{"V3Factory", client.addresses.V3Factory},
+		{"V3Quoter", client.addresses.V3Quoter},
 		{"V3SwapRouter02", client.addresses.V3SwapRouter02},
 		{"PonsFactory", client.addresses.PonsFactory},
 		{"PonsLaunchAndBuy", client.addresses.PonsLaunchAndBuy},
@@ -86,6 +82,7 @@ func NewClientChecked(ctx context.Context, backend DeploymentBackend) (*Client, 
 		{"LongAirlock", client.addresses.LongAirlock},
 		{"LongTokenFactory", client.addresses.LongTokenFactory},
 		{"LongDopplerHook", client.addresses.LongDopplerHook},
+		{"LongRehypeHook", client.addresses.LongRehypeHook},
 		{"O1Factory", client.addresses.O1Factory},
 		{"O1Hook", client.addresses.O1Hook},
 		{"O1FeeEscrow", client.addresses.O1FeeEscrow},
@@ -101,6 +98,18 @@ func NewClientChecked(ctx context.Context, backend DeploymentBackend) (*Client, 
 		{"BagsHook", client.addresses.BagsHook},
 		{"BagsVault", client.addresses.BagsVault},
 		{"BagsLens", client.addresses.BagsLens},
+		{"LetsCashFactory", client.addresses.LetsCashFactory},
+		{"LetsCashHook", client.addresses.LetsCashHook},
+		{"LetsCashRouter", client.addresses.LetsCashRouter},
+		{"FlapController", client.addresses.FlapController},
+		{"FlapTaxFactory", client.addresses.FlapTaxFactory},
+		{"FlapStocksFactory", client.addresses.FlapStocksFactory},
+		{"GMGNRouter", client.addresses.GMGNRouter},
+		{"VaroLaunchpad", client.addresses.VaroLaunchpad},
+		{"VaroRouter", client.addresses.VaroRouter},
+		{"VirtualsLaunchpad", client.addresses.VirtualsLaunchpad},
+		{"VirtualsRouter", client.addresses.VirtualsRouter},
+		{"VirtualToken", client.addresses.VirtualToken},
 	}
 	errs := make([]error, len(deployments))
 	var wg sync.WaitGroup

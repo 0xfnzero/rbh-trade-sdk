@@ -52,12 +52,17 @@ func TestSnapshotCallOptsPinsLatestBlock(t *testing.T) {
 func TestSnapshotCallOptsPreservesExplicitBlock(t *testing.T) {
 	caller := &snapshotCaller{}
 	client := &Client{caller: caller}
-	got, err := client.snapshotCallOpts(context.Background(), &bind.CallOpts{BlockNumber: big.NewInt(77)})
+	blockNumber := big.NewInt(77)
+	got, err := client.snapshotCallOpts(context.Background(), &bind.CallOpts{BlockNumber: blockNumber})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.BlockNumber.Cmp(big.NewInt(77)) != 0 {
 		t.Fatalf("block number = %s, want 77", got.BlockNumber)
+	}
+	blockNumber.SetInt64(88)
+	if got.BlockNumber.Cmp(big.NewInt(77)) != 0 {
+		t.Fatalf("snapshot shares caller-owned block number: got %s", got.BlockNumber)
 	}
 	if caller.blockCalls.Load() != 0 {
 		t.Fatalf("unexpected BlockNumber calls: %d", caller.blockCalls.Load())

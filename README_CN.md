@@ -4,7 +4,7 @@
 </div>
 
 <p align="center">
-  <strong>为 Pons V2、Long、o1、Pools.trade、PAIR、Bags V2、Permit2 和 Robinhood Chain Universal Router 提供类型安全的 calldata builder。</strong>
+  <strong>为 Pons V2、Long、o1、Pools.trade、PAIR、Bags V2、letscash.fun、Flap、Varo、Virtuals、Permit2 与 Robinhood Chain Router 提供类型安全的 calldata builder。</strong>
 </p>
 
 <p align="center">
@@ -38,6 +38,10 @@
 | Pools.trade | Instant v4，或 Crowd Sale 后进入 v4 | Pools launch builder 与共享 v4 builder |
 | PAIR | 同时创建 1 至 5 个永久 v4 池 | PAIR 多市场 launch 与共享 v4 builder |
 | Bags V2 | Bonding Curve，毕业后进入 Uniswap v4 | Bags Curve builder 与共享 v4 builder |
+| letscash.fun | 直接创建 Uniswap v4 池 | Compact router 买入与基于事件费率的本地 v4 报价 |
+| Flap Tax / Stocks | Portal 内盘，毕业后进入 V2/v3 | Portal/GMGN 与支持转账税的 V2Router02 builder、本地内盘及毕业 V2 报价 |
+| Varo | Direct 或 crowdsale 后进入 v3 | 类型化 router 买卖 builder，显式传入费率策略 |
+| Virtuals | Bonding 后进入外部流动性 | 类型化原生币/direct 买卖 builder 和本地双跳报价 |
 
 `SupportedProtocols()` 通过 `ProtocolCapabilities` 暴露 launch、curve、v4、
 确定性地址预测和已验证本地定价能力。应用应按这些标志 fail closed，不能把“可以构造
@@ -49,17 +53,20 @@ calldata”误当成“已经能在执行前可靠报价”。
 - 正确编码 Robinhood 修改版 Universal Router v4 exact-input，包括必需的 `minHopPriceX36`。
 - ERC-20 与 Permit2 授权 builder。
 - V4 Quoter 和 StateView 的请求及返回值解码。
-- Bags Lens `getTokenState` 的请求与返回值解码，可读取 Curve、迁移状态、
-  真实/虚拟储备和 Bonding 进度。
-- Bags Curve `quoteBuy` / `quoteSell` 的请求与类型化返回值解码。
-- Bags Lens `claimableOf` 查询，以及适用于 Curve/v4 quote 的安全滑点下限计算。
+- 原子化 v3 到 v4 路由，以及用于预热路由的 v3 Factory、pool liquidity、
+  Quoter 查询/解码辅助函数。
+- Bags Curve 调用构造与已验证的 Bags v4 hook 报价；动态储备和查询结果由应用提供。
 - 基于事件 tick/liquidity 状态的本地 V4 exact-input 报价，使用经审计的 Uniswap 核心数学，并支持输出侧 hook 费率扣减。
 - 按 exact-match 验证源码实现 o1 LaunchHook 的 quote 资产费用和线性 anti-snipe 衰减公式：`BuildO1HookPoolConfig`、`DecodeO1HookPoolConfig`、`O1HookFeeBPS`、`QuoteO1V4ExactInput`；调用方必须预热池子的固定费率计划，并提供目标区块时间戳。
 - 按 exact-match 验证源码实现 Bags V4 hook 报价：`QuoteBagsV4ExactInput` 将核心 LP 费覆盖为 0，并在 WETH 腿收取 2%。
 - Long、o1、Pools.trade、PAIR、Bags V2 launch builder。
+- Flap 毕业后 V2/Portal/GMGN、Varo、Virtuals direct swap builder；本地 Flap
+  与 Virtuals 报价需要调用方传入储备、税率和时间戳。
+- `ProtocolFeePolicy` / `ValidateBuyFeePolicy` 拒绝费率证据不足或超预算的配置。
 - 完整内置 Pons V2 ABI、类型化读取客户端、Curve 报价数学、calldata builder 与交易封装。
 - 基于 Sourcify exact-match deployer bytecode 的 Pons CREATE2 确定性 launch 预测，并校验 economics commitment 与 runtime code hash。
-- calldata builder 不执行隐式 RPC，也不接触私钥。
+- calldata builder 不执行隐式 RPC。可选本地签名功能由调用方显式提供私钥，
+  并只在内存中持有其副本。
 
 ## 安装
 
@@ -67,13 +74,13 @@ calldata”误当成“已经能在执行前可靠报价”。
 
 ```bash
 cd your_project_root_directory
-git clone --branch v0.3.0 --depth 1 https://github.com/0xfnzero/rbh-trade-sdk
+git clone --branch v0.4.0 --depth 1 https://github.com/0xfnzero/rbh-trade-sdk
 ```
 
 在业务项目的 `go.mod` 中添加：
 
 ```go
-require github.com/0xfnzero/rbh-trade-sdk v0.3.0
+require github.com/0xfnzero/rbh-trade-sdk v0.4.0
 
 replace github.com/0xfnzero/rbh-trade-sdk => ./rbh-trade-sdk
 ```
@@ -87,8 +94,10 @@ go mod tidy
 ### 使用 Go Modules
 
 ```bash
-go get github.com/0xfnzero/rbh-trade-sdk@v0.3.0
+go get github.com/0xfnzero/rbh-trade-sdk@v0.4.0
 ```
+
+`v0.4.0` 包含扩展后的直连交易能力；旧 tag 不包含这些能力。
 
 ## 构建 v4 Swap
 
@@ -142,27 +151,17 @@ slotCall, err := rbhtrade.BuildStateViewGetSlot0(poolID)
 slot0, err := rbhtrade.DecodeStateViewSlot0(slotReturnData)
 ```
 
-Bags Curve 状态通过已验证的 Bags Lens 读取；SDK 只构造调用并解码调用方传回的
-`eth_call` 结果，不会隐式连接 RPC：
+当前 SDK 提供 Bags Curve 调用构造与毕业后 v4 的本地报价，不再提供旧版
+Bags Lens 和根包的 `MinOutputWithSlippage` API；从 `v0.3.0` 升级前应先迁移这些调用：
 
 ```go
-stateCall, err := rbhtrade.BuildBagsGetTokenState(token)
-// 使用自己的 RPC backend 执行 stateCall 后：
-state, err := rbhtrade.DecodeBagsTokenState(returnData)
-
-buyQuoteCall, err := rbhtrade.BuildBagsQuoteBuy(state.Curve, quoteIn)
-buyQuote, err := rbhtrade.DecodeBagsQuoteBuy(buyQuoteReturnData)
-minTokensOut, err := rbhtrade.MinOutputWithSlippage(buyQuote.TokensOut, 500)
-
-sellQuoteCall, err := rbhtrade.BuildBagsQuoteSell(state.Curve, tokensIn)
-sellQuote, err := rbhtrade.DecodeBagsQuoteSell(sellQuoteReturnData)
-
-claimableCall, err := rbhtrade.BuildBagsClaimableOf(token, user)
-claimable, err := rbhtrade.DecodeBagsClaimableOf(claimableReturnData)
+buyCall, err := rbhtrade.BuildBagsBuy(curve, minTokensOut, nativeIn)
+sellCall, err := rbhtrade.BuildBagsSell(curve, tokensIn, minQuoteOut)
+graduatedOut, err := rbhtrade.QuoteBagsV4ExactInput(poolState, currencyIn, amountIn)
 ```
 
-`state.Exists` 区分未知 token；`state.Migrated` 表示是否已迁移至 v4。
-储备、价格和进度字段保持合约原始整数单位。
+`poolState` 应由应用从已确认链上状态预热；Curve 交易的最新报价与滑点策略
+由应用提供。Builder 不会隐式读取实时储备。
 
 ## Long Launch
 
@@ -239,6 +238,9 @@ ROBINHOOD_RPC_URL=https://rpc.mainnet.chain.robinhood.com go test ./rbhtrade -ru
 4. `minHopPriceX36` 默认是零，因为 Robinhood Router 要求存在该字段；整体滑点保护仍由 `AmountOutMinimum` 承担。
 5. 部分 Long Doppler 池在初始阶段可能限制 Router。交易 revert 不代表应该篡改 PoolKey。
 6. SDK 只返回未签名调用数据。nonce、EIP-1559 fee、私钥、签名、simulation、重试与发送策略由调用方负责。
+
+Flap/Varo/Virtuals 的直连交易需要在报价前更新 venue 注册信息与已验证的
+费率策略。官方 Feed 交易意图不等于最终成交。
 
 ## 开发
 

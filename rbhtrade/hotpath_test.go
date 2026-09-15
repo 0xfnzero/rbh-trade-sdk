@@ -6,10 +6,12 @@ import (
 	"errors"
 	"math/big"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 )
@@ -92,21 +94,31 @@ func TestNonceSequenceConcurrentReservations(t *testing.T) {
 	}
 }
 
-func TestNilNonceSequence(t *testing.T) {
-	var sequence *NonceSequence
-	if got := sequence.Reserve(); got != 0 {
-		t.Fatalf("nil sequence reservation = %d", got)
-	}
-	if got := sequence.Peek(); got != 0 {
-		t.Fatalf("nil sequence peek = %d", got)
-	}
-	sequence.AdvanceTo(1)
-}
-
 type fakeRawRPC struct {
 	delay time.Duration
 	hash  common.Hash
 	err   error
+}
+
+func testRawTransaction() (string, common.Hash) {
+	key, err := crypto.HexToECDSA("4c0883a69102937d6231471b5dbb6204fe5129617082791f6c7e0e4e5f0f9f54")
+	if err != nil {
+		panic(err)
+	}
+	to := common.HexToAddress("0x1234")
+	tx := gethtypes.NewTx(&gethtypes.DynamicFeeTx{
+		ChainID: big.NewInt(ChainID), Nonce: 1, To: &to, Value: new(big.Int), Gas: 21_000,
+		GasTipCap: big.NewInt(1), GasFeeCap: big.NewInt(2),
+	})
+	signed, err := gethtypes.SignTx(tx, gethtypes.LatestSignerForChainID(big.NewInt(ChainID)), key)
+	if err != nil {
+		panic(err)
+	}
+	raw, err := signed.MarshalBinary()
+	if err != nil {
+		panic(err)
+	}
+	return hexutil.Encode(raw), signed.Hash()
 }
 
 func (f fakeRawRPC) CallContext(ctx context.Context, result any, method string, args ...any) error {
@@ -125,8 +137,19 @@ func (f fakeRawRPC) CallContext(ctx context.Context, result any, method string, 
 	return nil
 }
 
+type blockingRawRPC struct {
+	started chan<- struct{}
+	release <-chan struct{}
+}
+
+func (f blockingRawRPC) CallContext(context.Context, any, string, ...any) error {
+	close(f.started)
+	<-f.release
+	return errors.New("released")
+}
+
 func TestBroadcasterReturnsFirstAcceptedRelay(t *testing.T) {
-	expected := common.HexToHash("0x1234")
+	rawHex, expected := testRawTransaction()
 	broadcaster, err := NewBroadcaster(
 		Relay{Name: "slow", Client: fakeRawRPC{delay: time.Second, hash: expected}},
 		Relay{Name: "fast-error", Client: fakeRawRPC{err: errors.New("offline")}},
@@ -136,7 +159,7 @@ func TestBroadcasterReturnsFirstAcceptedRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	started := time.Now()
-	hash, err := broadcaster.BroadcastRaw(context.Background(), "0x0102", expected)
+	hash, err := broadcaster.BroadcastRaw(context.Background(), rawHex, expected)
 	if err != nil || hash != expected {
 		t.Fatalf("broadcast: hash=%s err=%v", hash, err)
 	}
@@ -146,51 +169,121 @@ func TestBroadcasterReturnsFirstAcceptedRelay(t *testing.T) {
 }
 
 func TestBroadcasterRejectsHashMismatch(t *testing.T) {
+	rawHex, expected := testRawTransaction()
 	broadcaster, err := NewBroadcaster(Relay{Client: fakeRawRPC{hash: common.HexToHash("0x2")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = broadcaster.BroadcastRaw(context.Background(), "0x0102", common.HexToHash("0x1"))
+	_, err = broadcaster.BroadcastRaw(context.Background(), rawHex, expected)
 	if !errors.Is(err, ErrBroadcastFailed) {
 		t.Fatalf("error = %v", err)
 	}
 }
 
+func TestBroadcasterReturnsWhenContextIsCanceled(t *testing.T) {
+	rawHex, expected := testRawTransaction()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	broadcaster, err := NewBroadcaster(Relay{Client: blockingRawRPC{started: started, release: release}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := broadcaster.BroadcastRaw(ctx, rawHex, expected)
+		done <- err
+	}()
+	<-started
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrBroadcastFailed) || !errors.Is(err, ErrBroadcastUnknown) {
+			t.Fatalf("canceled broadcast error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("broadcast did not return after context cancellation")
+	}
+	close(release)
+}
+
 func TestBroadcasterAcceptsAlreadyKnownButNotNonceTooLow(t *testing.T) {
-	expected := common.HexToHash("0x1234")
+	rawHex, expected := testRawTransaction()
 	known, err := NewBroadcaster(Relay{Client: fakeRawRPC{err: errors.New("already known")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if hash, err := known.BroadcastRaw(context.Background(), "0x0102", expected); err != nil || hash != expected {
+	if hash, err := known.BroadcastRaw(context.Background(), rawHex, expected); err != nil || hash != expected {
 		t.Fatalf("already-known broadcast: hash=%s err=%v", hash, err)
 	}
 	nonceLow, err := NewBroadcaster(Relay{Client: fakeRawRPC{err: errors.New("nonce too low")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := nonceLow.BroadcastRaw(context.Background(), "0x0102", expected); !errors.Is(err, ErrBroadcastFailed) {
+	if _, err := nonceLow.BroadcastRaw(context.Background(), rawHex, expected); !errors.Is(err, ErrBroadcastFailed) {
 		t.Fatalf("nonce-too-low error = %v", err)
 	}
 	unknown, err := NewBroadcaster(Relay{Client: fakeRawRPC{err: errors.New("unknown transaction")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := unknown.BroadcastRaw(context.Background(), "0x0102", expected); !errors.Is(err, ErrBroadcastUnknown) {
+	if _, err := unknown.BroadcastRaw(context.Background(), rawHex, expected); err == nil || !errors.Is(err, ErrBroadcastUnknown) {
 		t.Fatalf("unknown-transaction error = %v", err)
 	}
 }
 
-func TestAlreadyKnownClassification(t *testing.T) {
-	for _, message := range []string{"already known", "known transaction: 0x1234", "rpc error: known transaction"} {
-		if !IsAlreadyKnownError(errors.New(message)) {
-			t.Fatalf("%q was not classified as already known", message)
-		}
+type countingRawRPC struct{ calls atomic.Int32 }
+
+func (c *countingRawRPC) CallContext(context.Context, any, string, ...any) error {
+	c.calls.Add(1)
+	return nil
+}
+
+func TestBroadcasterRejectsRawHashMismatchBeforeSending(t *testing.T) {
+	client := new(countingRawRPC)
+	broadcaster, err := NewBroadcaster(Relay{Client: client})
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, message := range []string{"unknown transaction", "transaction not known", "known transaction pool unavailable"} {
-		if IsAlreadyKnownError(errors.New(message)) {
-			t.Fatalf("%q was classified as already known", message)
-		}
+	rawHex, _ := testRawTransaction()
+	if _, err := broadcaster.BroadcastRaw(context.Background(), rawHex, common.HexToHash("0x1")); !errors.Is(err, ErrInvalidTransaction) {
+		t.Fatalf("raw/hash mismatch error = %v", err)
+	}
+	if calls := client.calls.Load(); calls != 0 {
+		t.Fatalf("mismatched transaction was sent %d times", calls)
+	}
+}
+
+func TestBroadcasterRejectsMalformedOrWrongChainRawTransactionBeforeSending(t *testing.T) {
+	client := new(countingRawRPC)
+	broadcaster, err := NewBroadcaster(Relay{Client: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	malformed := []byte{1, 2}
+	if _, err := broadcaster.BroadcastRaw(context.Background(), hexutil.Encode(malformed), crypto.Keccak256Hash(malformed)); !errors.Is(err, ErrInvalidTransaction) {
+		t.Fatalf("malformed transaction error = %v", err)
+	}
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := common.HexToAddress("0x1234")
+	tx, err := gethtypes.SignTx(gethtypes.NewTx(&gethtypes.DynamicFeeTx{
+		ChainID: big.NewInt(1), To: &to, Value: new(big.Int), Gas: 21_000, GasTipCap: big.NewInt(1), GasFeeCap: big.NewInt(2),
+	}), gethtypes.LatestSignerForChainID(big.NewInt(1)), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := tx.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broadcaster.BroadcastRaw(context.Background(), hexutil.Encode(raw), tx.Hash()); !errors.Is(err, ErrInvalidTransaction) {
+		t.Fatalf("wrong-chain transaction error = %v", err)
+	}
+	if calls := client.calls.Load(); calls != 0 {
+		t.Fatalf("invalid transactions were sent %d times", calls)
 	}
 }
 

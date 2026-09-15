@@ -8,6 +8,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
+	"github.com/ethereum/go-ethereum/core/types"
 )
 
 type RawRPC interface {
@@ -56,6 +57,22 @@ func (b *Broadcaster) BroadcastRaw(ctx context.Context, rawHex string, expected 
 	if ctx == nil || b == nil || len(b.relays) == 0 || len(rawHex) < 4 || !strings.HasPrefix(rawHex, "0x") || expected == (common.Hash{}) {
 		return common.Hash{}, ErrInvalidTransaction
 	}
+	raw, err := hexutil.Decode(rawHex)
+	if err != nil || len(raw) == 0 {
+		return common.Hash{}, ErrInvalidTransaction
+	}
+	var transaction types.Transaction
+	if err := transaction.UnmarshalBinary(raw); err != nil || transaction.Hash() != expected {
+		return common.Hash{}, ErrInvalidTransaction
+	}
+	chainID := transaction.ChainId()
+	if chainID == nil || !chainID.IsInt64() || chainID.Int64() != ChainID {
+		return common.Hash{}, ErrInvalidTransaction
+	}
+	sender, err := types.Sender(types.LatestSignerForChainID(chainID), &transaction)
+	if err != nil || sender == (common.Address{}) {
+		return common.Hash{}, ErrInvalidTransaction
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	type result struct {
@@ -74,7 +91,12 @@ func (b *Broadcaster) BroadcastRaw(ctx context.Context, rawHex string, expected 
 	errs := make([]error, 0, len(b.relays))
 	allRejected := true
 	for range b.relays {
-		result := <-results
+		var result result
+		select {
+		case result = <-results:
+		case <-ctx.Done():
+			return common.Hash{}, fmt.Errorf("%w: %w: %w", ErrBroadcastFailed, ErrBroadcastUnknown, ctx.Err())
+		}
 		if result.err == nil && result.hash == expected {
 			cancel()
 			return result.hash, nil
@@ -104,20 +126,8 @@ func IsAlreadyKnownError(err error) bool {
 	if err == nil {
 		return false
 	}
-	message := strings.TrimSpace(strings.ToLower(err.Error()))
-	if strings.Contains(message, "already known") {
-		return true
-	}
-	for {
-		if message == "known transaction" || strings.HasPrefix(message, "known transaction:") {
-			return true
-		}
-		separator := strings.Index(message, ": ")
-		if separator < 0 {
-			return false
-		}
-		message = message[separator+2:]
-	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "already known")
 }
 
 // IsDefinitiveBroadcastRejection reports errors proving that this exact raw

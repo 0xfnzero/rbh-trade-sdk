@@ -72,6 +72,31 @@ func TestBuildUniversalRouterApprovals(t *testing.T) {
 	}
 }
 
+func TestBuildUnlimitedUniversalRouterApprovals(t *testing.T) {
+	token := common.HexToAddress("0x11")
+	calls, err := BuildUnlimitedUniversalRouterApprovals(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	erc20Values, err := erc20ABI.Methods["approve"].Inputs.Unpack(calls[0].Data[4:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := erc20Values[1].(*big.Int); got.Cmp(MaxERC20ApprovalAmount()) != 0 {
+		t.Fatalf("ERC-20 approval = %s", got)
+	}
+	permit2Values, err := permit2ABI.Methods["approve"].Inputs.Unpack(calls[1].Data[4:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := permit2Values[2].(*big.Int); got.Cmp(MaxPermit2ApprovalAmount()) != 0 {
+		t.Fatalf("Permit2 approval = %s", got)
+	}
+	if got := permit2Values[3].(*big.Int).Uint64(); got != MaxPermit2Expiration() {
+		t.Fatalf("Permit2 expiration = %d", got)
+	}
+}
+
 func TestLaunchBuilderSelectorsAndTargets(t *testing.T) {
 	addresses := DefaultAddressBook()
 	o1 := O1LaunchParams{TokenName: "Test", TokenSymbol: "TST", Deadline: 1}
@@ -145,6 +170,9 @@ func TestBuildersRejectOversizedDynamicInputs(t *testing.T) {
 	if _, err := BuildPoolsCreateToken(token, "Test", "T", 18, big.NewInt(1), common.HexToAddress("0x12"), make([]byte, MaxDynamicPayloadBytes+1), new(big.Int)); err == nil {
 		t.Fatal("oversized Pools token data was accepted")
 	}
+	if _, err := BuildPoolsDistributeToken(token, PoolsDistribution{Strategy: common.HexToAddress("0x12"), Amount: big.NewInt(1), ConfigData: make([]byte, MaxDynamicPayloadBytes+1)}, [32]byte{}, new(big.Int)); err == nil {
+		t.Fatal("oversized Pools distribution configuration was accepted")
+	}
 	if _, err := BuildBagsCreate(BagsLaunchParams{Name: string(bytes.Repeat([]byte{'n'}, MaxTokenNameBytes+1)), Symbol: "T"}, new(big.Int)); err == nil {
 		t.Fatal("oversized token name was accepted")
 	}
@@ -166,12 +194,8 @@ func TestKnownMethodSelectors(t *testing.T) {
 		{"Bags buyFor", bagsCurveABI.Methods["buyFor"].ID, "06501a6a"},
 		{"Bags sell", bagsCurveABI.Methods["sell"].ID, "d79875eb"},
 		{"Bags sellFor", bagsCurveABI.Methods["sellFor"].ID, "5f6108ff"},
-		{"Bags quoteBuy", bagsCurveABI.Methods["quoteBuy"].ID, "4beb394c"},
-		{"Bags quoteSell", bagsCurveABI.Methods["quoteSell"].ID, "a64190c4"},
 		{"v4 quote", v4QuoterABI.Methods["quoteExactInputSingle"].ID, "aa9d21cb"},
 		{"StateView getSlot0", stateViewABI.Methods["getSlot0"].ID, "c815641c"},
-		{"Bags Lens getTokenState", bagsLensABI.Methods["getTokenState"].ID, "0b3eb970"},
-		{"Bags Lens claimableOf", bagsLensABI.Methods["claimableOf"].ID, "3319fdb0"},
 	}
 	for _, test := range tests {
 		if got := common.Bytes2Hex(test.got); got != test.want {

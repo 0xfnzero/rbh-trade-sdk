@@ -61,7 +61,7 @@ func QuoteO1V4ExactInput(state V4PoolState, currencyIn, quote common.Address, am
 		state.HookFeeBPS != 0 || state.CreatorTaxBPS != 0 ||
 		(quote != state.PoolKey.Currency0 && quote != state.PoolKey.Currency1) ||
 		(currencyIn != state.PoolKey.Currency0 && currencyIn != state.PoolKey.Currency1) ||
-		amountIn == nil || amountIn.Sign() <= 0 {
+		amountIn == nil || amountIn.Sign() <= 0 || amountIn.BitLen() > 256 {
 		return nil, ErrInvalidO1HookState
 	}
 	fee := func(value *big.Int) *big.Int {

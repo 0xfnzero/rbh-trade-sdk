@@ -295,14 +295,8 @@ func QuoteBuyFromState(reserves CurveReserves, sellable, quoteIn, feeBps, creato
 // ApplyBuyToState advances a local CurveState using a QuoteBuyFromState
 // result. It mirrors the pricing and fee-accounting writes in buy().
 func ApplyBuyToState(state CurveState, quote QuoteBuyResult, policy FeePolicy) (CurveState, error) {
-	values := []*big.Int{quote.TokensOut, quote.Spent, quote.Fee, quote.Tax, quote.SnipeTax, state.TrackedQuote, state.TrackedTokens, state.QuoteFeeBalance, state.CreatorTaxBalance, state.BuybackQuoteBalance, state.Reserves.QuoteReserve, state.Reserves.TokenReserve, state.SellableTokens}
-	for _, value := range values {
-		if value == nil || value.Sign() < 0 || value.BitLen() > 256 {
-			return CurveState{}, fmt.Errorf("%w: incomplete buy state", ErrInvalidQuote)
-		}
-	}
-	if quote.TokensOut.Sign() == 0 || quote.Spent.Sign() == 0 || quote.TokensOut.Cmp(state.SellableTokens) > 0 {
-		return CurveState{}, fmt.Errorf("%w: invalid buy result", ErrInvalidQuote)
+	if err := validateBuyTransition(state, quote, policy); err != nil {
+		return CurveState{}, err
 	}
 	result := cloneCurveState(state)
 	feeBucket := new(big.Int).Add(quote.Fee, quote.SnipeTax)
@@ -311,11 +305,15 @@ func ApplyBuyToState(state CurveState, quote QuoteBuyResult, policy FeePolicy) (
 	result.QuoteFeeBalance.Add(result.QuoteFeeBalance, feeBucket)
 	result.CreatorTaxBalance.Add(result.CreatorTaxBalance, quote.Tax)
 	if result.BuybackEnabled && feeBucket.Sign() > 0 {
-		protocol := new(big.Int).Mul(feeBucket, new(big.Int).SetUint64(uint64(policy.ProtocolFeeShareBps)))
-		protocol.Div(protocol, bpsInt)
+		protocol, err := bpsAmount(feeBucket, new(big.Int).SetUint64(uint64(policy.ProtocolFeeShareBps)))
+		if err != nil {
+			return CurveState{}, err
+		}
 		creatorSlice := new(big.Int).Sub(feeBucket, protocol)
-		buyback := new(big.Int).Mul(creatorSlice, new(big.Int).SetUint64(uint64(policy.BuybackBurnBps)))
-		buyback.Div(buyback, bpsInt)
+		buyback, err := bpsAmount(creatorSlice, new(big.Int).SetUint64(uint64(policy.BuybackBurnBps)))
+		if err != nil {
+			return CurveState{}, err
+		}
 		result.BuybackQuoteBalance.Add(result.BuybackQuoteBalance, buyback)
 	}
 	result.Reserves.QuoteReserve.Add(result.Reserves.QuoteReserve, quote.Spent)
@@ -326,7 +324,101 @@ func ApplyBuyToState(state CurveState, quote QuoteBuyResult, policy FeePolicy) (
 	result.RealQuoteReserve = new(big.Int).Sub(result.TrackedQuote, result.QuoteFeeBalance)
 	result.RealQuoteReserve.Sub(result.RealQuoteReserve, result.CreatorTaxBalance)
 	result.ReadyToGraduate = result.SellableTokens.Sign() == 0
+	for _, value := range []*big.Int{
+		result.TrackedQuote, result.TrackedTokens, result.QuoteFeeBalance,
+		result.CreatorTaxBalance, result.BuybackQuoteBalance,
+		result.Reserves.QuoteReserve, result.Reserves.TokenReserve,
+		result.SellableTokens, result.RealQuoteReserve,
+	} {
+		if value.Sign() < 0 || value.BitLen() > 256 {
+			return CurveState{}, fmt.Errorf("%w: buy transition exceeds uint256 state", ErrInvalidQuote)
+		}
+	}
 	return result, nil
+}
+
+func validateBuyTransition(state CurveState, quote QuoteBuyResult, policy FeePolicy) error {
+	values := []*big.Int{
+		quote.TokensOut, quote.Spent, quote.Refund, quote.Fee, quote.Tax,
+		quote.SnipeTax, quote.FeeBps, quote.CreatorTaxBps, quote.SnipeTaxBps,
+		state.TrackedQuote, state.TrackedTokens, state.QuoteFeeBalance,
+		state.CreatorTaxBalance, state.BuybackQuoteBalance,
+		state.Reserves.QuoteReserve, state.Reserves.TokenReserve,
+		state.SellableTokens, state.FeeBps, state.CreatorTaxBps,
+	}
+	for _, value := range values {
+		if value == nil || value.Sign() < 0 || value.BitLen() > 256 {
+			return fmt.Errorf("%w: incomplete buy state", ErrInvalidQuote)
+		}
+	}
+	if state.ReadyToGraduate || state.Graduated || quote.TokensOut.Sign() == 0 || quote.Spent.Sign() == 0 ||
+		quote.TokensOut.Cmp(state.SellableTokens) > 0 || quote.TokensOut.Cmp(state.Reserves.TokenReserve) > 0 ||
+		quote.TokensOut.Cmp(state.TrackedTokens) > 0 {
+		return fmt.Errorf("%w: invalid buy result", ErrInvalidQuote)
+	}
+	if err := validateTradeState(state.Reserves, quote.Spent, state.FeeBps, state.CreatorTaxBps); err != nil {
+		return err
+	}
+	if state.SellableTokens.Sign() <= 0 || state.SellableTokens.Cmp(state.Reserves.TokenReserve) >= 0 ||
+		quote.FeeBps.Cmp(state.FeeBps) != 0 || quote.CreatorTaxBps.Cmp(state.CreatorTaxBps) != 0 {
+		return fmt.Errorf("%w: quote does not match curve state", ErrInvalidQuote)
+	}
+	maxSnipeBps := new(big.Int).Sub(bpsInt, state.FeeBps)
+	maxSnipeBps.Sub(maxSnipeBps, state.CreatorTaxBps)
+	if quote.SnipeTaxBps.Sign() > 0 {
+		maxSnipeBps.Sub(maxSnipeBps, onePctBPSInt)
+	}
+	if maxSnipeBps.Sign() < 0 || quote.SnipeTaxBps.Cmp(maxSnipeBps) > 0 {
+		return fmt.Errorf("%w: invalid snipe tax bps", ErrInvalidQuote)
+	}
+	expectedFee, err := bpsAmount(quote.Spent, state.FeeBps)
+	if err != nil {
+		return err
+	}
+	expectedTax, err := bpsAmount(quote.Spent, state.CreatorTaxBps)
+	if err != nil {
+		return err
+	}
+	expectedSnipeTax, err := bpsAmount(quote.Spent, quote.SnipeTaxBps)
+	if err != nil {
+		return err
+	}
+	if quote.Fee.Cmp(expectedFee) != 0 || quote.Tax.Cmp(expectedTax) != 0 || quote.SnipeTax.Cmp(expectedSnipeTax) != 0 {
+		return fmt.Errorf("%w: quote fee amounts are inconsistent", ErrInvalidQuote)
+	}
+	net := new(big.Int).Sub(quote.Spent, quote.Fee)
+	net.Sub(net, quote.Tax)
+	net.Sub(net, quote.SnipeTax)
+	if net.Sign() <= 0 {
+		return fmt.Errorf("%w: fees consume the quote input", ErrInvalidQuote)
+	}
+	expectedTokens, err := AmountOut(net, state.Reserves.QuoteReserve, state.Reserves.TokenReserve)
+	if err != nil {
+		return err
+	}
+	if expectedTokens.Cmp(state.SellableTokens) > 0 {
+		netNeeded, err := AmountIn(state.SellableTokens, state.Reserves.QuoteReserve, state.Reserves.TokenReserve)
+		if err != nil {
+			return err
+		}
+		totalFeeBps := new(big.Int).Add(state.FeeBps, state.CreatorTaxBps)
+		totalFeeBps.Add(totalFeeBps, quote.SnipeTaxBps)
+		expectedSpent, err := mulDivCeil(netNeeded, bpsInt, new(big.Int).Sub(bpsInt, totalFeeBps))
+		if err != nil {
+			return err
+		}
+		if quote.Spent.Cmp(expectedSpent) != 0 {
+			return fmt.Errorf("%w: partial-fill spend does not match curve state", ErrInvalidQuote)
+		}
+		expectedTokens.Set(state.SellableTokens)
+	}
+	if quote.TokensOut.Cmp(expectedTokens) != 0 {
+		return fmt.Errorf("%w: quote output does not match curve state", ErrInvalidQuote)
+	}
+	if state.BuybackEnabled && (policy.ProtocolFeeShareBps > uint16(BPS) || policy.BuybackBurnBps > uint16(BPS)) {
+		return fmt.Errorf("%w: buyback policy bps exceeds %d", ErrInvalidQuote, BPS)
+	}
+	return nil
 }
 
 func cloneCurveState(state CurveState) CurveState {

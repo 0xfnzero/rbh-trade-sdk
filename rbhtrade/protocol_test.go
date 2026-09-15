@@ -4,7 +4,7 @@ import "testing"
 
 func TestSupportedProtocolCapabilities(t *testing.T) {
 	protocols := SupportedProtocols()
-	if len(protocols) != 6 {
+	if len(protocols) != 11 {
 		t.Fatalf("supported protocol count = %d", len(protocols))
 	}
 	protocols[0].Capabilities.PredictLaunchAddresses = false
@@ -18,10 +18,15 @@ func TestSupportedProtocolCapabilities(t *testing.T) {
 	if _, err := ParseProtocol("unknown"); err == nil {
 		t.Fatal("unknown protocol was accepted")
 	}
+	for _, alias := range []string{"bankr", "long.xyz"} {
+		if protocol, err := ParseProtocol(alias); err != nil || protocol != ProtocolLong {
+			t.Fatalf("ParseProtocol(%q) = %s, %v", alias, protocol, err)
+		}
+	}
 	if !SupportedProtocols()[0].Capabilities.QuoteCurveLocally || SupportedProtocols()[5].Capabilities.QuoteCurveLocally {
 		t.Fatal("local quote capabilities do not reflect verified formulas")
 	}
-	if !SupportedProtocols()[2].Capabilities.QuoteHookedV4Locally || !SupportedProtocols()[5].Capabilities.QuoteHookedV4Locally {
-		t.Fatal("verified o1 and Bags hook quote capabilities are missing")
+	if !SupportedProtocols()[1].Capabilities.QuoteHookedV4Locally || !SupportedProtocols()[2].Capabilities.QuoteHookedV4Locally || !SupportedProtocols()[5].Capabilities.QuoteHookedV4Locally {
+		t.Fatal("verified Long, o1, and Bags hook quote capabilities are missing")
 	}
 }

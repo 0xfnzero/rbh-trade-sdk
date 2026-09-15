@@ -2,6 +2,7 @@ package rbhtrade
 
 import (
 	"context"
+	"errors"
 	"math/big"
 	"os"
 	"testing"
@@ -29,10 +30,10 @@ func TestRobinhoodDeployment(t *testing.T) {
 	}
 }
 
-func TestRobinhoodBagsReads(t *testing.T) {
+func TestRobinhoodV3Quoter(t *testing.T) {
 	rpcURL := os.Getenv("ROBINHOOD_RPC_URL")
 	if rpcURL == "" {
-		t.Skip("set ROBINHOOD_RPC_URL to run the live Bags read check")
+		t.Skip("set ROBINHOOD_RPC_URL to run the live V3 quote check")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -42,50 +43,46 @@ func TestRobinhoodBagsReads(t *testing.T) {
 	}
 	defer backend.Close()
 
-	token := common.HexToAddress("0xdb89f57b36e2778d1c7a42f8cda4a5bf496e76ae")
-	stateCall, err := BuildBagsGetTokenState(token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stateData, err := backend.CallContract(ctx, ethereum.CallMsg{To: &stateCall.To, Data: stateCall.Data}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state, err := DecodeBagsTokenState(stateData)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !state.Exists || state.Curve == (common.Address{}) || state.PoolID == (common.Hash{}) {
-		t.Fatalf("incomplete Bags token state: %#v", state)
-	}
-
-	if !state.Migrated {
-		quoteCall, err := BuildBagsQuoteBuy(state.Curve, big.NewInt(1_000_000))
-		if err != nil {
-			t.Fatal(err)
+	addresses := DefaultAddressBook()
+	var quoteErrors []error
+	for _, fee := range []uint32{100, 500, 3_000, 10_000} {
+		getPool, buildErr := BuildV3FactoryGetPool(addresses.USDG, addresses.WETH, fee)
+		if buildErr != nil {
+			t.Fatal(buildErr)
 		}
-		quoteData, err := backend.CallContract(ctx, ethereum.CallMsg{To: &quoteCall.To, Data: quoteCall.Data}, nil)
-		if err != nil {
-			t.Fatal(err)
+		result, callErr := backend.CallContract(ctx, ethereum.CallMsg{To: &getPool.To, Data: getPool.Data}, nil)
+		if callErr != nil {
+			t.Fatal(callErr)
 		}
-		quote, err := DecodeBagsQuoteBuy(quoteData)
-		if err != nil {
-			t.Fatal(err)
+		pool, decodeErr := DecodeV3FactoryGetPool(result)
+		if decodeErr != nil {
+			t.Fatal(decodeErr)
 		}
-		if quote.TokensOut.Sign() <= 0 || new(big.Int).Add(quote.GrossUsed, quote.RefundQuote).Cmp(big.NewInt(1_000_000)) != 0 {
-			t.Fatalf("invalid Bags buy quote: %#v", quote)
+		if pool == (addresses.USDG) || pool == (addresses.WETH) {
+			t.Fatalf("factory returned token address as pool for fee %d", fee)
+		}
+		if pool == (common.Address{}) {
+			continue
+		}
+		quoteCall, buildErr := BuildV3QuoteExactInputSingle(V3QuoteExactInputSingleRequest{
+			TokenIn: addresses.USDG, TokenOut: addresses.WETH, Fee: fee, AmountIn: big.NewInt(1_000_000),
+		})
+		if buildErr != nil {
+			t.Fatal(buildErr)
+		}
+		result, callErr = backend.CallContract(ctx, ethereum.CallMsg{To: &quoteCall.To, Data: quoteCall.Data}, nil)
+		if callErr != nil {
+			quoteErrors = append(quoteErrors, callErr)
+			continue
+		}
+		quoted, decodeErr := DecodeV3QuoteExactInputSingle(result)
+		if decodeErr != nil {
+			quoteErrors = append(quoteErrors, decodeErr)
+			continue
+		}
+		if quoted.AmountOut.Sign() > 0 && quoted.SqrtPriceX96After.Sign() > 0 {
+			return
 		}
 	}
-
-	claimCall, err := BuildBagsClaimableOf(token, token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimData, err := backend.CallContract(ctx, ethereum.CallMsg{To: &claimCall.To, Data: claimCall.Data}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := DecodeBagsClaimableOf(claimData); err != nil {
-		t.Fatal(err)
-	}
+	t.Fatalf("no executable USDG/WETH V3 quote: %v", errors.Join(quoteErrors...))
 }

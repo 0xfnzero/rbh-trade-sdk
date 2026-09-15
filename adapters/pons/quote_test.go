@@ -401,6 +401,91 @@ func TestQuoteBuyRejectsZeroRecipientBeforeRPC(t *testing.T) {
 	}
 }
 
+func TestApplyBuyToStateRejectsInconsistentTransition(t *testing.T) {
+	state := CurveState{
+		Reserves:            CurveReserves{QuoteReserve: big.NewInt(1_000_000), TokenReserve: big.NewInt(10_000_000)},
+		SellableTokens:      big.NewInt(9_000_000),
+		TrackedQuote:        new(big.Int),
+		TrackedTokens:       big.NewInt(10_000_000),
+		QuoteFeeBalance:     new(big.Int),
+		CreatorTaxBalance:   new(big.Int),
+		BuybackQuoteBalance: new(big.Int),
+		FeeBps:              big.NewInt(100),
+		CreatorTaxBps:       big.NewInt(50),
+		BuybackEnabled:      true,
+	}
+	quote, err := QuoteBuyFromState(state.Reserves, state.SellableTokens, big.NewInt(100_000), state.FeeBps, state.CreatorTaxBps, big.NewInt(25))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyBuyToState(state, quote, FeePolicy{ProtocolFeeShareBps: 1_000, BuybackBurnBps: 2_000}); err != nil {
+		t.Fatalf("valid transition: %v", err)
+	}
+	partialState := cloneCurveState(state)
+	partialState.SellableTokens.SetInt64(100_000)
+	partialQuote, err := QuoteBuyFromState(partialState.Reserves, partialState.SellableTokens, big.NewInt(9_000_000), partialState.FeeBps, partialState.CreatorTaxBps, new(big.Int))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if partialQuote.Refund.Sign() <= 0 {
+		t.Fatal("partial fill did not include a refund")
+	}
+	if _, err := ApplyBuyToState(partialState, partialQuote, FeePolicy{}); err != nil {
+		t.Fatalf("valid partial-fill transition: %v", err)
+	}
+	forgedPartialQuote := QuoteBuyResult{
+		TokensOut: cloneBig(partialQuote.TokensOut), Spent: new(big.Int).Add(partialQuote.Spent, big.NewInt(10_000)), Refund: cloneBig(partialQuote.Refund),
+		Fee: cloneBig(partialQuote.Fee), Tax: cloneBig(partialQuote.Tax), SnipeTax: cloneBig(partialQuote.SnipeTax),
+		FeeBps: cloneBig(partialQuote.FeeBps), CreatorTaxBps: cloneBig(partialQuote.CreatorTaxBps), SnipeTaxBps: cloneBig(partialQuote.SnipeTaxBps),
+	}
+	forgedPartialQuote.Fee, err = bpsAmount(forgedPartialQuote.Spent, forgedPartialQuote.FeeBps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedPartialQuote.Tax, err = bpsAmount(forgedPartialQuote.Spent, forgedPartialQuote.CreatorTaxBps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ApplyBuyToState(partialState, forgedPartialQuote, FeePolicy{}); !errors.Is(err, ErrInvalidQuote) {
+		t.Fatalf("forged partial-fill spend: error = %v, want ErrInvalidQuote", err)
+	}
+
+	tests := []struct {
+		name   string
+		mutate func(*CurveState, *QuoteBuyResult, *FeePolicy)
+	}{
+		{"fee amount", func(_ *CurveState, quote *QuoteBuyResult, _ *FeePolicy) { quote.Fee.Add(quote.Fee, big.NewInt(1)) }},
+		{"token output", func(_ *CurveState, quote *QuoteBuyResult, _ *FeePolicy) {
+			quote.TokensOut.Add(quote.TokensOut, big.NewInt(1))
+		}},
+		{"stale fee rate", func(state *CurveState, _ *QuoteBuyResult, _ *FeePolicy) {
+			state.FeeBps.Add(state.FeeBps, big.NewInt(1))
+		}},
+		{"token underflow", func(state *CurveState, _ *QuoteBuyResult, _ *FeePolicy) { state.TrackedTokens.SetInt64(1) }},
+		{"state overflow", func(state *CurveState, _ *QuoteBuyResult, _ *FeePolicy) {
+			state.TrackedQuote.Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
+		}},
+		{"policy overflow", func(_ *CurveState, _ *QuoteBuyResult, policy *FeePolicy) {
+			policy.ProtocolFeeShareBps = uint16(BPS + 1)
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			candidateState := cloneCurveState(state)
+			candidateQuote := QuoteBuyResult{
+				TokensOut: cloneBig(quote.TokensOut), Spent: cloneBig(quote.Spent), Refund: cloneBig(quote.Refund),
+				Fee: cloneBig(quote.Fee), Tax: cloneBig(quote.Tax), SnipeTax: cloneBig(quote.SnipeTax),
+				FeeBps: cloneBig(quote.FeeBps), CreatorTaxBps: cloneBig(quote.CreatorTaxBps), SnipeTaxBps: cloneBig(quote.SnipeTaxBps),
+			}
+			policy := FeePolicy{ProtocolFeeShareBps: 1_000, BuybackBurnBps: 2_000}
+			test.mutate(&candidateState, &candidateQuote, &policy)
+			if _, err := ApplyBuyToState(candidateState, candidateQuote, policy); !errors.Is(err, ErrInvalidQuote) {
+				t.Fatalf("error = %v, want ErrInvalidQuote", err)
+			}
+		})
+	}
+}
+
 func BenchmarkQuoteBuyFromState(b *testing.B) {
 	reserves := CurveReserves{
 		QuoteReserve: big.NewInt(5_000_000_000),

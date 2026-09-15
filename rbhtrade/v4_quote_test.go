@@ -34,6 +34,30 @@ func TestQuoteV4ExactInputFromFullRangeEventState(t *testing.T) {
 	}
 }
 
+func TestQuoteV4ExactInputReturnsPostSwapState(t *testing.T) {
+	state := V4PoolState{
+		PoolKey: PoolKey{
+			Currency0: common.Address{}, Currency1: common.HexToAddress("0x1"), Fee: 3_000, TickSpacing: 60,
+		},
+		SqrtPriceX96: new(big.Int).Lsh(big.NewInt(1), 96),
+		Tick:         0,
+		Ranges: []V4LiquidityRange{{
+			TickLower: -120, TickUpper: 120, Delta: big.NewInt(1_000_000_000_000),
+		}},
+	}
+	result, err := QuoteV4ExactInputWithState(state, state.PoolKey.Currency0, big.NewInt(1_000_000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AmountOut.Sign() <= 0 || result.SqrtPriceX96After.Cmp(state.SqrtPriceX96) >= 0 || result.TickAfter > state.Tick || result.LiquidityAfter.Sign() <= 0 {
+		t.Fatalf("unexpected post-swap result: %#v", result)
+	}
+	legacy, err := QuoteV4ExactInput(state, state.PoolKey.Currency0, big.NewInt(1_000_000))
+	if err != nil || legacy.Cmp(result.AmountOut) != 0 {
+		t.Fatalf("legacy quote=%v err=%v, state quote=%v", legacy, err, result.AmountOut)
+	}
+}
+
 func TestQuoteV4ExactInputRejectsMissingLiquidity(t *testing.T) {
 	if _, err := QuoteV4ExactInput(V4PoolState{}, common.Address{}, big.NewInt(1)); err == nil {
 		t.Fatal("missing state was accepted")
@@ -53,6 +77,42 @@ func TestQuoteV4ExactInputRejectsOutOfRangeStateWithoutPanic(t *testing.T) {
 	state.Ranges[0] = V4LiquidityRange{TickLower: -1, TickUpper: 1, Delta: new(big.Int).Lsh(big.NewInt(1), 128)}
 	if _, err := QuoteV4ExactInput(state, common.Address{}, big.NewInt(1)); !errors.Is(err, ErrInvalidV4State) {
 		t.Fatalf("uint128 overflow error=%v", err)
+	}
+}
+
+func TestQuoteV4ExactInputRejectsInvalidPoolKeys(t *testing.T) {
+	currency0 := common.HexToAddress("0x1000000000000000000000000000000000000001")
+	currency1 := common.HexToAddress("0x2000000000000000000000000000000000000002")
+	valid := V4PoolState{
+		PoolKey:      PoolKey{Currency0: currency0, Currency1: currency1, Fee: 3_000, TickSpacing: 1},
+		SqrtPriceX96: new(big.Int).Lsh(big.NewInt(1), 96), Tick: 0,
+		Ranges: []V4LiquidityRange{{TickLower: -1, TickUpper: 1, Delta: big.NewInt(1_000_000)}},
+	}
+	for name, key := range map[string]PoolKey{
+		"same currency":     {Currency0: currency0, Currency1: currency0, Fee: 3_000, TickSpacing: 1},
+		"unsorted currency": {Currency0: currency1, Currency1: currency0, Fee: 3_000, TickSpacing: 1},
+		"non-int24 spacing": {Currency0: currency0, Currency1: currency1, Fee: 3_000, TickSpacing: 1 << 23},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := valid
+			state.PoolKey = key
+			if _, err := QuoteV4ExactInput(state, key.Currency0, big.NewInt(1)); !errors.Is(err, ErrInvalidV4State) {
+				t.Fatalf("invalid pool key error=%v", err)
+			}
+		})
+	}
+}
+
+func TestQuoteV4ExactInputRejectsInvalidHookFeeTotal(t *testing.T) {
+	token := common.HexToAddress("0x1000000000000000000000000000000000000001")
+	state := V4PoolState{
+		PoolKey:      PoolKey{Currency0: common.Address{}, Currency1: token, Fee: 3_000, TickSpacing: 1},
+		SqrtPriceX96: new(big.Int).Lsh(big.NewInt(1), 96), Tick: 0,
+		Ranges:     []V4LiquidityRange{{TickLower: -1, TickUpper: 1, Delta: big.NewInt(1_000_000)}},
+		HookFeeBPS: 6_000, CreatorTaxBPS: 4_000,
+	}
+	if _, err := QuoteV4ExactInput(state, common.Address{}, big.NewInt(2)); !errors.Is(err, ErrInvalidV4State) {
+		t.Fatalf("invalid hook fee total error=%v", err)
 	}
 }
 

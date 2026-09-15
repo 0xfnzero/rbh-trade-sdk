@@ -268,6 +268,8 @@ func TestPoolIDRejectsInvalidKeys(t *testing.T) {
 	tests := []PoolKey{
 		{Currency0: address, Currency1: address},
 		{Currency0: address, Currency1: common.Address{}},
+		{Currency0: common.Address{}, Currency1: address, TickSpacing: 0},
+		{Currency0: common.Address{}, Currency1: address, TickSpacing: -1},
 		{Currency0: common.Address{}, Currency1: address, Fee: 1 << 24},
 		{Currency0: common.Address{}, Currency1: address, TickSpacing: 1 << 23},
 	}

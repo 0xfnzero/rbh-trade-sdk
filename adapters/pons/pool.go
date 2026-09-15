@@ -40,8 +40,8 @@ func PoolID(key PoolKey) (common.Hash, error) {
 	if key.Fee > (1<<24)-1 {
 		return common.Hash{}, fmt.Errorf("%w: fee exceeds uint24", ErrInvalidPoolKey)
 	}
-	if key.TickSpacing < -(1<<23) || key.TickSpacing > (1<<23)-1 {
-		return common.Hash{}, fmt.Errorf("%w: tick spacing exceeds int24", ErrInvalidPoolKey)
+	if key.TickSpacing <= 0 || key.TickSpacing > (1<<23)-1 {
+		return common.Hash{}, fmt.Errorf("%w: tick spacing must be a positive int24", ErrInvalidPoolKey)
 	}
 	packed, err := poolIDArguments.Pack(
 		key.Currency0,

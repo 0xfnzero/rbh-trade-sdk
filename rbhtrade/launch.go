@@ -321,6 +321,9 @@ func BuildPoolsDistributeToken(token common.Address, distribution PoolsDistribut
 	if err := validateAddress(distribution.Strategy, "strategy"); err != nil {
 		return Call{}, err
 	}
+	if err := validateDynamicPayload("Pools configuration", 1, len(distribution.ConfigData)); err != nil {
+		return Call{}, err
+	}
 	if err := validateUint(distribution.Amount, 128, true, "distribution amount"); err != nil {
 		return Call{}, err
 	}

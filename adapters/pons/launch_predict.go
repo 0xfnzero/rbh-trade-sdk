@@ -98,8 +98,16 @@ func NewLaunchDeployment(params TokenParams, config LaunchConfig, pairEconomics 
 // LaunchEconomicsDigest mirrors PonsV2LaunchFactory's economics commitment.
 // It is deterministic and performs no network I/O.
 func LaunchEconomicsDigest(d LaunchDeployment) (common.Hash, error) {
-	if d.PhantomQuote == nil || d.GraduationThreshold == nil || d.Supply == nil || d.CurveFeeBps == nil {
-		return common.Hash{}, fmt.Errorf("%w: incomplete economics", ErrInvalidLaunchDeployment)
+	for name, value := range map[string]*big.Int{
+		"phantom quote": d.PhantomQuote, "graduation threshold": d.GraduationThreshold,
+		"supply": d.Supply, "curve fee": d.CurveFeeBps,
+	} {
+		if value == nil || value.Sign() < 0 || value.BitLen() > 256 {
+			return common.Hash{}, fmt.Errorf("%w: %s must fit uint256", ErrInvalidLaunchDeployment, name)
+		}
+	}
+	if d.PoolFee > 1<<24-1 || d.TickSpacing <= 0 || d.TickSpacing > 1<<23-1 {
+		return common.Hash{}, fmt.Errorf("%w: pool fee or tick spacing exceeds contract range", ErrInvalidLaunchDeployment)
 	}
 	encoded, err := (abi.Arguments{
 		{Type: uint256ABI}, {Type: uint256ABI}, {Type: uint256ABI}, {Type: uint256ABI},
@@ -182,9 +190,10 @@ func validateLaunchDeployment(d LaunchDeployment, addresses Addresses) error {
 	if d.PhantomQuote.Sign() == 0 || d.GraduationThreshold.Sign() == 0 || d.Supply.Sign() == 0 {
 		return fmt.Errorf("%w: economics must be positive", ErrInvalidLaunchDeployment)
 	}
-	if d.CurveFeeBps.Cmp(bpsInt) > 0 || d.CreatorTaxBps.Cmp(bpsInt) > 0 || d.Policy.ProtocolFeeShareBps > uint16(BPS) ||
+	combinedCurveFee := new(big.Int).Add(d.CurveFeeBps, d.CreatorTaxBps)
+	if combinedCurveFee.Cmp(bpsInt) >= 0 || d.Policy.ProtocolFeeShareBps > uint16(BPS) ||
 		d.Policy.BuybackBurnBps > uint16(BPS) || d.Policy.HookFeeBps > uint16(BPS) || d.Policy.MaxInternalPriceImpactBps > uint16(BPS) ||
-		d.PoolFee > 1<<24-1 || d.TickSpacing < -(1<<23) || d.TickSpacing > 1<<23-1 {
+		d.PoolFee > 1<<24-1 || d.TickSpacing <= 0 || d.TickSpacing > 1<<23-1 {
 		return fmt.Errorf("%w: economics field exceeds contract range", ErrInvalidLaunchDeployment)
 	}
 	if len(d.Name) > MaxTokenNameBytes || len(d.Symbol) > MaxTokenSymbolBytes || len(d.Logo) > MaxTokenLogoBytes || len(d.Description) > MaxTokenDescriptionBytes ||

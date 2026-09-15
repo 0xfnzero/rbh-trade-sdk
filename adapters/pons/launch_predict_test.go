@@ -21,7 +21,7 @@ func TestPredictLaunchMatchesVerifiedHistoricalDeployment(t *testing.T) {
 		Policy:              FeePolicy{ProtocolFeeRecipient: common.HexToAddress("0x263ed295dAFaE1d9AAdD6E56c4B6F9f38eE019Dd"), ProtocolFeeShareBps: 3000, BuybackBurnBps: 5000, HookFeeBps: 100, MaxInternalPriceImpactBps: 300},
 		FeeEscrow:           PonsV2Addresses.FeeEscrow, BuybackVault: PonsV2Addresses.BuybackVault,
 		PhantomQuote: big.NewInt(3_236_000_000), CurveFeeBps: big.NewInt(100), CreatorTaxBps: big.NewInt(200),
-		GraduationThreshold: big.NewInt(8_090_000_000), Supply: supply,
+		GraduationThreshold: big.NewInt(8_090_000_000), Supply: supply, TickSpacing: 200,
 		Salt: [32]byte(common.HexToHash("0x8a74587d996179285feae6546c627f11d5db71ac5ac2edcf98d74bf65dd2b948")),
 		Name: "RetardsOutperformBanksInvestorsNormies", Symbol: "ROBIN",
 		Logo:        "https://gateway.pinata.cloud/ipfs/bafkreifbntqxjgs64bqgyrjdekb5igy6jxmqawx23lwfu6u2bbnxso7j6e",
@@ -51,11 +51,57 @@ func TestPredictLaunchRejectsIncompleteSnapshot(t *testing.T) {
 
 func TestNewLaunchDeploymentRejectsEconomicsMismatch(t *testing.T) {
 	params := TokenParams{Name: "Token", Symbol: "TKN", ExpectedEconomics: [32]byte{1}}
-	config := LaunchConfig{Supply: big.NewInt(1_000_000), CurveFeeBps: big.NewInt(100), PhantomQuote: big.NewInt(10_000), GraduationThreshold: big.NewInt(100_000), Enabled: true}
+	config := LaunchConfig{Supply: big.NewInt(1_000_000), CurveFeeBps: big.NewInt(100), PhantomQuote: big.NewInt(10_000), GraduationThreshold: big.NewInt(100_000), TickSpacing: 60, Enabled: true}
 	policy := FeePolicy{ProtocolFeeRecipient: common.HexToAddress("0x1000000000000000000000000000000000000001")}
 	_, err := NewLaunchDeployment(params, config, PairTokenEconomics{}, policy, common.Address{}, common.HexToAddress("0x2000000000000000000000000000000000000002"), PonsV2Addresses)
 	if !errors.Is(err, ErrInvalidLaunchDeployment) {
 		t.Fatalf("economics mismatch error = %v", err)
+	}
+}
+
+func TestNewLaunchDeploymentRejectsUnquotableEconomics(t *testing.T) {
+	params := TokenParams{Name: "Token", Symbol: "TKN", CreatorTaxBps: 5_000}
+	config := LaunchConfig{
+		Supply: big.NewInt(1_000_000), CurveFeeBps: big.NewInt(5_000),
+		PhantomQuote: big.NewInt(10_000), GraduationThreshold: big.NewInt(100_000),
+		TickSpacing: 60, Enabled: true,
+	}
+	policy := FeePolicy{ProtocolFeeRecipient: common.HexToAddress("0x1000000000000000000000000000000000000001")}
+	deployer := common.HexToAddress("0x2000000000000000000000000000000000000002")
+	if _, err := NewLaunchDeployment(params, config, PairTokenEconomics{}, policy, NativeQuote, deployer, PonsV2Addresses); !errors.Is(err, ErrInvalidLaunchDeployment) {
+		t.Fatalf("combined curve fee error = %v", err)
+	}
+	config.CurveFeeBps = big.NewInt(100)
+	config.TickSpacing = 0
+	if _, err := NewLaunchDeployment(params, config, PairTokenEconomics{}, policy, NativeQuote, deployer, PonsV2Addresses); !errors.Is(err, ErrInvalidLaunchDeployment) {
+		t.Fatalf("zero tick spacing error = %v", err)
+	}
+}
+
+func TestLaunchEconomicsDigestRejectsUnrepresentableFields(t *testing.T) {
+	valid := LaunchDeployment{
+		PhantomQuote: big.NewInt(1), GraduationThreshold: big.NewInt(2), Supply: big.NewInt(3),
+		CurveFeeBps: big.NewInt(100), TickSpacing: 60,
+	}
+	overflow := new(big.Int).Lsh(big.NewInt(1), 256)
+	tests := []struct {
+		name   string
+		mutate func(*LaunchDeployment)
+	}{
+		{"negative uint256", func(d *LaunchDeployment) { d.PhantomQuote = big.NewInt(-1) }},
+		{"oversized uint256", func(d *LaunchDeployment) { d.Supply = overflow }},
+		{"oversized uint24", func(d *LaunchDeployment) { d.PoolFee = 1 << 24 }},
+		{"zero tick spacing", func(d *LaunchDeployment) { d.TickSpacing = 0 }},
+		{"oversized int24", func(d *LaunchDeployment) { d.TickSpacing = 1 << 23 }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			deployment := valid
+			test.mutate(&deployment)
+			if _, err := LaunchEconomicsDigest(deployment); !errors.Is(err, ErrInvalidLaunchDeployment) {
+				t.Fatalf("error = %v, want ErrInvalidLaunchDeployment", err)
+			}
+		})
 	}
 }
 

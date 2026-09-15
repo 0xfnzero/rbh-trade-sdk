@@ -48,6 +48,56 @@ type ExactInputRequest struct {
 	Deadline         uint64
 }
 
+// V3Hop describes one fee-qualified Uniswap V3 pool in forward swap order.
+type V3Hop struct {
+	TokenIn  common.Address
+	TokenOut common.Address
+	Fee      uint32
+}
+
+// V3ToV4ExactInputRequest atomically converts an ERC-20 funding asset through
+// V3, then spends all of the intermediate currency in one V4 pool.
+type V3ToV4ExactInputRequest struct {
+	V3Path             []V3Hop
+	V4PoolKey          PoolKey
+	CurrencyOut        common.Address
+	AmountIn           *big.Int
+	V3AmountOutMinimum *big.Int
+	AmountOutMinimum   *big.Int
+	V3MinHopPricesX36  []*big.Int
+	V4MinHopPriceX36   *big.Int
+	HookData           []byte
+	Deadline           uint64
+}
+
+// WETHToNativeV4ExactInputRequest atomically pulls WETH through Permit2,
+// unwraps it in Universal Router, and spends the resulting native currency in
+// one V4 pool.
+type WETHToNativeV4ExactInputRequest struct {
+	V4PoolKey        PoolKey
+	CurrencyOut      common.Address
+	AmountIn         *big.Int
+	AmountOutMinimum *big.Int
+	V4MinHopPriceX36 *big.Int
+	HookData         []byte
+	Deadline         uint64
+}
+
+// V4ToV3ExactInputRequest spends a fixed ERC-20 amount in V4, then routes the
+// complete intermediate output through one or more V3 pools.
+type V4ToV3ExactInputRequest struct {
+	V4PoolKey          PoolKey
+	CurrencyIn         common.Address
+	AmountIn           *big.Int
+	V4AmountOutMinimum *big.Int
+	V3Path             []V3Hop
+	V3AmountOutMinimum *big.Int
+	V4MinHopPriceX36   *big.Int
+	V3MinHopPricesX36  []*big.Int
+	HookData           []byte
+	Deadline           uint64
+}
+
 type QuoteExactInputRequest struct {
 	PoolKey    PoolKey
 	CurrencyIn common.Address
@@ -60,43 +110,25 @@ type QuoteResult struct {
 	GasEstimate *big.Int
 }
 
+type V3QuoteExactInputSingleRequest struct {
+	TokenIn  common.Address
+	TokenOut common.Address
+	Fee      uint32
+	AmountIn *big.Int
+}
+
+type V3QuoteResult struct {
+	AmountOut               *big.Int
+	SqrtPriceX96After       *big.Int
+	InitializedTicksCrossed uint32
+	GasEstimate             *big.Int
+}
+
 type Slot0 struct {
 	SqrtPriceX96 *big.Int
 	Tick         int32
 	ProtocolFee  uint32
 	LPFee        uint32
-}
-
-// BagsTokenState is the exact state exposed by the verified Bags Lens for one
-// token. Reserve and price values use the contracts' native integer units.
-type BagsTokenState struct {
-	Exists               bool
-	Migrated             bool
-	Curve                common.Address
-	FeeShare             common.Address
-	PoolID               common.Hash
-	ThresholdQuote       *big.Int
-	RealQuoteReserves    *big.Int
-	RealTokenReserves    *big.Int
-	VirtualTokenReserves *big.Int
-	VirtualQuoteReserves *big.Int
-	PriceQuotePerToken   *big.Int
-	BondingProgressPct   *big.Int
-	TotalRaised          *big.Int
-}
-
-type BagsBuyQuote struct {
-	TokensOut   *big.Int
-	FeeQuote    *big.Int
-	NetQuoteIn  *big.Int
-	GrossUsed   *big.Int
-	RefundQuote *big.Int
-}
-
-type BagsSellQuote struct {
-	QuoteToSeller *big.Int
-	FeeQuote      *big.Int
-	GrossQuoteOut *big.Int
 }
 
 type LongCreateParams struct {
@@ -113,6 +145,65 @@ type LongCreateParams struct {
 	LiquidityMigratorData []byte         `abi:"liquidityMigratorData"`
 	Integrator            common.Address `abi:"integrator"`
 	Salt                  [32]byte       `abi:"salt"`
+}
+
+type DopplerCurve struct {
+	TickLower    int32
+	TickUpper    int32
+	NumPositions uint16
+	Shares       *big.Int
+}
+
+type DopplerBeneficiary struct {
+	Beneficiary common.Address
+	Shares      *big.Int
+}
+
+// DopplerInitData is the decoded poolInitializerData used by Long's
+// DopplerHookInitializer. Decoding is local and requires no chain reads.
+type DopplerInitData struct {
+	Fee                             uint32
+	TickSpacing                     int32
+	FarTick                         int32
+	Curves                          []DopplerCurve
+	Beneficiaries                   []DopplerBeneficiary
+	DopplerHook                     common.Address
+	OnInitializationDopplerHookData []byte
+	GraduationDopplerHookData       []byte
+}
+
+type RehypeFeeDistribution struct {
+	AssetToAssetBuyback         uint64
+	AssetToNumeraireBuyback     uint64
+	AssetToBeneficiary          uint64
+	AssetToLP                   uint64
+	NumeraireToAssetBuyback     uint64
+	NumeraireToNumeraireBuyback uint64
+	NumeraireToBeneficiary      uint64
+	NumeraireToLP               uint64
+}
+
+type RehypeIntegratorConfig struct {
+	Integrator            common.Address
+	FeeSharePips          uint32
+	AssetToNumeraireRatio uint32
+	NumeraireToAssetRatio uint32
+	AutomaticPayout       bool
+}
+
+type RehypeInitData struct {
+	FormatVersion    uint8
+	FeeDenominator   uint32
+	Numeraire        common.Address
+	BuybackDst       common.Address
+	StartFeePips     uint32
+	EndFeePips       uint32
+	DurationSeconds  uint32
+	StartingTime     uint32
+	FeeRoutingMode   uint8
+	Distribution     RehypeFeeDistribution
+	FeeBeneficiaries []DopplerBeneficiary
+	Integrator       RehypeIntegratorConfig
 }
 
 type O1LaunchParams struct {

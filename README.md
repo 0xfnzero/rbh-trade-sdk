@@ -4,7 +4,7 @@
 </div>
 
 <p align="center">
-  <strong>Typed calldata builders for Pons V2, Long, o1, Pools.trade, PAIR, Bags V2, Permit2, and the Robinhood Chain Universal Router.</strong>
+  <strong>Typed calldata builders for Pons V2, Long, o1, Pools.trade, PAIR, Bags V2, letscash.fun, Flap, Varo, Virtuals, Permit2, and Robinhood Chain routers.</strong>
 </p>
 
 <p align="center">
@@ -38,6 +38,10 @@
 | Pools.trade | Instant v4 or crowdsale, then v4 | Pools launch builders and shared v4 builder |
 | PAIR | One to five permanent v4 pools | PAIR multi-market launch and shared v4 builder |
 | Bags V2 | Bonding curve, then Uniswap v4 | Bags curve builders and shared v4 builder |
+| letscash.fun | Direct Uniswap v4 | Compact router buy and event-fee-aware local v4 quote |
+| Flap Tax / Stocks | Portal bonding, then V2/v3 | Portal/GMGN and fee-on-transfer V2Router02 builders with local curve and graduated V2 quotes |
+| Varo | Direct or crowdsale, then v3 | Typed router buy/sell builders with explicit fee-policy inputs |
+| Virtuals | Bonding, then external liquidity | Typed native/direct buy and sell builders with local two-hop quotes |
 
 `SupportedProtocols()` exposes machine-readable `ProtocolCapabilities` for
 launch, curve, v4, deterministic-address, and verified local-pricing support.
@@ -50,19 +54,22 @@ calldata builder as proof that pre-execution pricing is available.
 - Robinhood-specific Universal Router v4 exact-input encoding, including the required `minHopPriceX36` field.
 - ERC-20 and Permit2 approval builders.
 - V4 Quoter and StateView request/response helpers.
-- Bags Lens `getTokenState` request/response support for curve, migration,
-  real/virtual reserves, and bonding progress.
-- Bags curve `quoteBuy` / `quoteSell` request builders and typed response
-  decoders.
-- Bags Lens `claimableOf` support and a safe minimum-output helper for curve or
-  v4 quotes.
+- Atomic v3-to-v4 route builder and v3 Factory, pool-liquidity, and Quoter
+  request/response helpers for prewarming routes.
+- Bags curve call builders and verified Bags v4 hook pricing; mutable Bags
+  curve state and `eth_call` results must be supplied by the application.
 - Local V4 exact-input quotes from event-derived tick/liquidity state, using the audited Uniswap core math and optional output-hook fee cuts.
 - Verified o1 LaunchHook quote-fee and linear anti-snipe decay math via `BuildO1HookPoolConfig`, `DecodeO1HookPoolConfig`, `O1HookFeeBPS`, and `QuoteO1V4ExactInput`; callers must prewarm the frozen pool schedule and supply the target block timestamp.
 - Verified Bags V4 hook pricing via `QuoteBagsV4ExactInput`: the hook overrides the core LP fee to zero and charges 2% on the WETH leg.
 - Launch builders for Long, o1, Pools.trade, PAIR, and Bags V2.
+- Flap graduated V2/Portal/GMGN, Varo, and Virtuals direct swap builders; local
+  Flap and Virtuals quotes use caller-supplied reserves, taxes, and timestamps.
+- `ProtocolFeePolicy` / `ValidateBuyFeePolicy` reject partial or over-budget fee
+  snapshots rather than treating unverified fee data as safe.
 - Complete Pons V2 ABI, typed read client, curve quote math, calldata builders, and transaction wrappers.
 - Deterministic Pons CREATE2 launch prediction pinned to Sourcify exact-match deployer bytecode, including economics commitment and runtime code-hash verification.
-- No hidden RPC calls in calldata builders and no private-key custody.
+- No hidden RPC calls in calldata builders. Optional local signing is explicit
+  and owns an in-memory copy of the caller-provided key.
 
 ## Installation
 
@@ -72,13 +79,13 @@ Clone the released source into your project directory:
 
 ```bash
 cd your_project_root_directory
-git clone --branch v0.3.0 --depth 1 https://github.com/0xfnzero/rbh-trade-sdk
+git clone --branch v0.4.0 --depth 1 https://github.com/0xfnzero/rbh-trade-sdk
 ```
 
 Add the local module to your application's `go.mod`:
 
 ```go
-require github.com/0xfnzero/rbh-trade-sdk v0.3.0
+require github.com/0xfnzero/rbh-trade-sdk v0.4.0
 
 replace github.com/0xfnzero/rbh-trade-sdk => ./rbh-trade-sdk
 ```
@@ -92,8 +99,10 @@ go mod tidy
 ### Go Modules
 
 ```bash
-go get github.com/0xfnzero/rbh-trade-sdk@v0.3.0
+go get github.com/0xfnzero/rbh-trade-sdk@v0.4.0
 ```
+
+`v0.4.0` contains the expanded direct-swap support. Earlier tags do not.
 
 ## Build a v4 Swap
 
@@ -163,29 +172,18 @@ slotCall, err := sdk.BuildStateViewGetSlot0(poolID)
 slot0, err := sdk.DecodeStateViewSlot0(slotReturnData)
 ```
 
-Read Bags curve state through the verified Bags Lens. The SDK only builds the
-call and decodes bytes returned by the caller's `eth_call`; it never connects
-to RPC implicitly:
+The current SDK builds Bags curve calls and prices graduated v4 trades from
+caller-supplied pool state. It does not provide the old Bags Lens or root-package
+`MinOutputWithSlippage` APIs; migrate these calls before upgrading from `v0.3.0`:
 
 ```go
-stateCall, err := sdk.BuildBagsGetTokenState(token)
-// Execute stateCall with your own RPC backend, then:
-state, err := sdk.DecodeBagsTokenState(returnData)
-
-buyQuoteCall, err := sdk.BuildBagsQuoteBuy(state.Curve, quoteIn)
-buyQuote, err := sdk.DecodeBagsQuoteBuy(buyQuoteReturnData)
-minTokensOut, err := sdk.MinOutputWithSlippage(buyQuote.TokensOut, 500)
-
-sellQuoteCall, err := sdk.BuildBagsQuoteSell(state.Curve, tokensIn)
-sellQuote, err := sdk.DecodeBagsQuoteSell(sellQuoteReturnData)
-
-claimableCall, err := sdk.BuildBagsClaimableOf(token, user)
-claimable, err := sdk.DecodeBagsClaimableOf(claimableReturnData)
+buyCall, err := sdk.BuildBagsBuy(curve, minTokensOut, nativeIn)
+sellCall, err := sdk.BuildBagsSell(curve, tokensIn, minQuoteOut)
+graduatedOut, err := sdk.QuoteBagsV4ExactInput(poolState, currencyIn, amountIn)
 ```
 
-`state.Exists` distinguishes unknown tokens and `state.Migrated` reports the
-transition to v4. Reserve, price, and progress fields retain contract-native
-integer units.
+Prewarm `poolState` from confirmed on-chain state and use a fresh external
+quote/slippage policy for curve trades; the builders never fetch live reserves.
 
 ## Long Launches
 
@@ -264,6 +262,9 @@ ROBINHOOD_RPC_URL=https://rpc.mainnet.chain.robinhood.com go test ./rbhtrade -ru
 4. `minHopPriceX36` defaults to zero because Robinhood's router requires the field. `AmountOutMinimum` remains the primary aggregate slippage bound.
 5. Some Long Doppler pools can restrict routers during an initial window. A revert is not evidence that the PoolKey should be changed.
 6. The SDK returns unsigned call data. Nonce management, EIP-1559 fees, key custody, signing, simulation, retry policy, and submission remain with the caller.
+
+For direct Flap/Varo/Virtuals paths, refresh venue registration and verified
+fee-policy inputs before quoting. Official Feed intents are not settled fills.
 
 ## Development
 

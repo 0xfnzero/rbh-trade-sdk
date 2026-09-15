@@ -132,6 +132,9 @@ func normalizeCallOpts(ctx context.Context, opts *bind.CallOpts) *bind.CallOpts 
 	}
 	cp := *opts
 	cp.Context = ctx
+	if cp.BlockNumber != nil {
+		cp.BlockNumber = new(big.Int).Set(cp.BlockNumber)
+	}
 	return &cp
 }
 

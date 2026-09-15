@@ -68,3 +68,16 @@ func TestQuoteO1V4ExactInputRejectsWrongHook(t *testing.T) {
 		t.Fatalf("wrong hook error = %v", err)
 	}
 }
+
+func TestQuoteO1V4ExactInputRejectsOversizedInput(t *testing.T) {
+	state := V4PoolState{
+		PoolKey: PoolKey{
+			Currency0: common.Address{}, Currency1: common.HexToAddress("0x1"),
+			Fee: 3_000, TickSpacing: 60, Hooks: DefaultAddressBook().O1Hook,
+		},
+	}
+	overflow := new(big.Int).Lsh(big.NewInt(1), 256)
+	if _, err := QuoteO1V4ExactInput(state, common.Address{}, common.Address{}, overflow, O1MaxTotalFeeBPS); !errors.Is(err, ErrInvalidO1HookState) {
+		t.Fatalf("oversized input error = %v", err)
+	}
+}

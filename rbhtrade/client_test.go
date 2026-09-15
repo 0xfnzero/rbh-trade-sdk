@@ -45,6 +45,7 @@ func TestNewClientCheckedCoversBuilderTargets(t *testing.T) {
 		"WETH":              want.WETH,
 		"USDG":              want.USDG,
 		"V3Factory":         want.V3Factory,
+		"V3Quoter":          want.V3Quoter,
 		"V3SwapRouter02":    want.V3SwapRouter02,
 		"PonsFactory":       want.PonsFactory,
 		"PonsLaunchAndBuy":  want.PonsLaunchAndBuy,
@@ -53,6 +54,7 @@ func TestNewClientCheckedCoversBuilderTargets(t *testing.T) {
 		"LongAirlock":       want.LongAirlock,
 		"LongTokenFactory":  want.LongTokenFactory,
 		"LongDopplerHook":   want.LongDopplerHook,
+		"LongRehypeHook":    want.LongRehypeHook,
 		"O1Factory":         want.O1Factory,
 		"O1Hook":            want.O1Hook,
 		"O1FeeEscrow":       want.O1FeeEscrow,
@@ -68,6 +70,18 @@ func TestNewClientCheckedCoversBuilderTargets(t *testing.T) {
 		"BagsHook":          want.BagsHook,
 		"BagsVault":         want.BagsVault,
 		"BagsLens":          want.BagsLens,
+		"LetsCashFactory":   want.LetsCashFactory,
+		"LetsCashHook":      want.LetsCashHook,
+		"LetsCashRouter":    want.LetsCashRouter,
+		"FlapController":    want.FlapController,
+		"FlapTaxFactory":    want.FlapTaxFactory,
+		"FlapStocksFactory": want.FlapStocksFactory,
+		"GMGNRouter":        want.GMGNRouter,
+		"VaroLaunchpad":     want.VaroLaunchpad,
+		"VaroRouter":        want.VaroRouter,
+		"VirtualsLaunchpad": want.VirtualsLaunchpad,
+		"VirtualsRouter":    want.VirtualsRouter,
+		"VirtualToken":      want.VirtualToken,
 	} {
 		if _, ok := backend.checked[address]; !ok {
 			t.Errorf("%s was not checked", name)
@@ -94,12 +108,5 @@ func TestNewClientRejectsNilInputs(t *testing.T) {
 	//lint:ignore SA1012 This call verifies the public constructor's nil guard.
 	if _, err := NewClient(nil, backend); err == nil {
 		t.Fatal("nil context was accepted")
-	}
-}
-
-func TestNilClientAddresses(t *testing.T) {
-	var client *Client
-	if client.Addresses() != (AddressBook{}) {
-		t.Fatal("nil client returned nonzero addresses")
 	}
 }
